@@ -38,12 +38,12 @@
 
 ### 3. iPhone（iOS）
 1. 打开 iPhone **设置 → 无线局域网**，点 `iNENU-2G` 和 `iNENU-5G` 右侧的 `ⓘ`，把 **「私有无线局域网地址」改为「固定」或「关闭」**（让校园网自带的无感知登录稳定生效）。
-2. 在 App Store 免费下载 **Scriptable**，将 `iphone/iNENU-AutoLogin.js` 的内容新建为名为 `iNENU-AutoLogin` 的脚本；在 Scriptable 里点一次运行，按弹窗输入学号和密码（自动加密存进 iPhone Keychain）。
+2. 在 App Store 免费下载 **Scriptable**，将 `iphone/iNENU-AutoLogin.js` 的内容新建为名为 `iNENU-AutoLogin` 的脚本；在 Scriptable 里点一次运行，按弹窗输入学号和密码（自动加密存进 iPhone Keychain；之后再运行不会再弹选择框）。
 3. 打开 iPhone 自带的 **快捷指令 → 自动化 → 新建个人自动化**：
    - 触发条件：**无线局域网 → 选择 `iNENU-2G`、`iNENU-5G`、`iNENU` → 加入网络时**
    - 执行方式：选 **「立即运行」**（关闭「运行时通知」）
    - 操作：添加 **Scriptable → 运行脚本 → 选择 `iNENU-AutoLogin`**
-   - 以后每次连上校园网，手机 1~2 秒后台自动登完。
+   - **关键设置**：点开「运行脚本」操作右侧的展开箭头，**务必关闭「在 App 中运行（Run In App）」和「运行时显示」**，这样连上 Wi-Fi 时会在后台静默登录，不会跳转到 Scriptable 界面。
 
 ---
 

@@ -1,5 +1,9 @@
-// iNENU 校园网自动登录脚本（iPhone Scriptable + 快捷指令自动化）
+// iNENU 校园网自动登录脚本（iPhone Scriptable + 快捷指令后台自动化）
 // 100% 本机加密计算，账号密码加密保存在 iPhone Keychain 中，不上传任何第三方服务器。
+//
+// 提示：正常使用无需修改任何代码。
+// 如果以后改了校园网密码，只需把下面这行的 false 改成 true 运行一次，改完会自动恢复提示。
+var OPEN_SETTINGS_ONCE = false;
 
 "use strict";
 
@@ -307,6 +311,10 @@ function computeSrun(username, password, ip, acid, token) {
 
 // ==================== Scriptable 运行入口 ====================
 
+function canShowUi() {
+    return typeof config !== "undefined" && config.runsInApp && !config.runsWithSiri;
+}
+
 function parseJsonp(raw) {
     if (!raw) return null;
     var s0 = raw.indexOf("{");
@@ -320,7 +328,7 @@ function translateError(code) {
         E2531: "学号不存在，请检查是不是填错了",
         E2532: "登录太频繁，请 10 秒后再试",
         E2533: "密码输错次数太多，请 5 分钟后再试",
-        E2553: "账号或密码不对，请在 Scriptable 里运行本脚本修改密码",
+        E2553: "账号或密码不对，请修改密码后重试",
         E2606: "校园网账号已被禁用",
         E2616: "校园网欠费啦，充值后即可登录",
         E2620: "同时在线的设备数量满了，请先下线一台其他设备",
@@ -356,6 +364,10 @@ async function sendNotification(title, body) {
 }
 
 async function showAlert(title, message) {
+    if (!canShowUi()) {
+        await sendNotification(title, message);
+        return;
+    }
     var a = new Alert();
     a.title = title;
     a.message = message;
@@ -364,9 +376,13 @@ async function showAlert(title, message) {
 }
 
 async function promptCredentials() {
+    if (!canShowUi()) {
+        await sendNotification("还没设置校园网账号", "请先打开 Scriptable 点一次 iNENU-AutoLogin 填入学号和密码。");
+        return false;
+    }
     var a = new Alert();
     a.title = "设置校园网账号";
-    a.message = "账号和密码仅加密保存在你自己的 iPhone 钥匙串中，不会上传。";
+    a.message = "账号和密码仅加密保存在你自己的 iPhone 钥匙串中，不会上传。保存后以后运行将直接自动登录，不再弹框。";
     a.addTextField("学号 / 账号", Keychain.contains(KEY_USER) ? Keychain.get(KEY_USER) : "");
     a.addSecureTextField("密码", "");
     a.addTextField("登录网址（一般不用改）", Keychain.contains(KEY_GATEWAY) ? Keychain.get(KEY_GATEWAY) : DEFAULT_GATEWAY);
@@ -388,15 +404,10 @@ async function promptCredentials() {
     return true;
 }
 
-async function doLogin(interactive) {
+async function doLoginSilent() {
     if (!Keychain.contains(KEY_USER) || !Keychain.contains(KEY_PASS)) {
-        if (interactive) {
-            var ok = await promptCredentials();
-            if (!ok) return;
-        } else {
-            await sendNotification("还没设置校园网账号", "请先打开 Scriptable 运行一次 iNENU-AutoLogin 填入学号和密码。");
-            return;
-        }
+        var saved = await promptCredentials();
+        if (!saved) return "未配置账号";
     }
 
     var username = Keychain.get(KEY_USER);
@@ -405,23 +416,18 @@ async function doLogin(interactive) {
     var baseUrl = "http://" + gateway;
     var ts = Date.now();
 
-    // 1. 检查是否在线
+    // 1. 检查是否在线（非校园网环境静默退出，不弹窗不打扰）
     var infoObj;
     try {
         var rawInfo = await httpGet(baseUrl + "/cgi-bin/rad_user_info?callback=cb&_=" + ts, 4);
         infoObj = parseJsonp(rawInfo);
     } catch (e) {
-        if (interactive) {
-            await showAlert("连不上校园网登录页", "请确认当前 iPhone 已连上 iNENU-2G 或 iNENU-5G。");
-        }
-        return;
+        return "当前不在校园网或网关未响应";
     }
 
     if (infoObj && infoObj.error === "ok") {
-        if (interactive) {
-            await showAlert("已经联网了", "当前校园网已在线（账号：" + (infoObj.user_name || username) + "），无需重复登录。");
-        }
-        return;
+        // 已在线：完全静默退出，不弹任何框也不发通知
+        return "校园网已在线";
     }
 
     // 2. 获取 ac_id 和登录 challenge
@@ -429,24 +435,20 @@ async function doLogin(interactive) {
     var chRaw = await httpGet(baseUrl + "/cgi-bin/get_challenge?callback=cb&username=" + encodeURIComponent(username) + "&ip=&_=" + ts, 5);
     var chObj = parseJsonp(chRaw);
     if (!chObj || !chObj.challenge) {
-        var msg1 = "暂时连不上校园网认证接口，请稍后再试。";
-        if (interactive) await showAlert("登录失败", msg1);
-        else await sendNotification("校园网自动登录失败", msg1);
-        return;
+        await sendNotification("校园网自动登录未成功", "暂时连不上认证接口，请稍后再试。");
+        return "获取令牌失败";
     }
 
     var token = chObj.challenge;
     var ip = chObj.client_ip || chObj.online_ip || "";
 
-    // 3. 检查是否要求图片验证码（不绕过，提醒手动处理）
+    // 3. 检查是否要求图片验证码（不绕过，发通知提醒）
     try {
         var capRaw = await httpGet(baseUrl + "/v2/srun_portal_captcha_image_info?user_name=" + encodeURIComponent(username) + "&ip=" + encodeURIComponent(ip), 3);
         var capObj = JSON.parse(capRaw);
         if (capObj && String(capObj.code) === "0" && String(capObj.data) === "1") {
-            var capMsg = "校园网当前要求输入图片验证码，请打开 Safari 访问 http://" + gateway + " 手动登录一次。";
-            if (interactive) await showAlert("需要手动输入验证码", capMsg);
-            else await sendNotification("校园网需要手动验证", capMsg);
-            return;
+            await sendNotification("校园网需要手动验证", "网关要求输入图片验证码，请打开 Safari 访问 http://" + gateway + " 手动登录一次。");
+            return "需要验证码";
         }
     } catch (e) {}
 
@@ -466,10 +468,8 @@ async function doLogin(interactive) {
     var loginObj = parseJsonp(loginRaw) || {};
 
     if (loginObj.mfa_token) {
-        var mfaMsg = "校园网要求短信或邮箱二次验证，请打开 http://" + gateway + " 手动完成。";
-        if (interactive) await showAlert("需要二次验证", mfaMsg);
-        else await sendNotification("校园网需要二次验证", mfaMsg);
-        return;
+        await sendNotification("校园网需要二次验证", "请打开 http://" + gateway + " 手动完成登录。");
+        return "需要二次验证";
     }
 
     if (loginObj.error === "ok" || loginObj.res === "ok" || loginObj.suc_msg === "login_ok") {
@@ -480,9 +480,8 @@ async function doLogin(interactive) {
             await httpGet(baseUrl + "/cgi-bin/bind_mac_auth?callback=cb&ip=" + encodeURIComponent(ip) + "&enable_macauth=" + encodeURIComponent(postObj.user_mac || "") + "&_=" + Date.now(), 3);
         } catch (e) {}
 
-        if (interactive) await showAlert("登录成功", "校园网已连上，可以正常上网了！");
-        else await sendNotification("校园网已自动连上", "iPhone 已自动完成校园网登录。");
-        return;
+        await sendNotification("校园网已自动连上", "已完成校园网登录，可以正常上网了。");
+        return "登录成功";
     }
 
     var ecode = (loginObj.ecode && String(loginObj.ecode) !== "0") ? String(loginObj.ecode) : "";
@@ -492,36 +491,54 @@ async function doLogin(interactive) {
         ecode = mCode ? mCode[0] : (em || "unknown");
     }
     var errText = translateError(ecode);
-    if (interactive) await showAlert("登录未成功", errText);
-    else await sendNotification("校园网自动登录未成功", errText);
+
+    // 如果是在前台运行且账号密码不对，自动弹框方便直接改密码
+    if ((ecode === "E2553" || ecode === "E2531") && canShowUi()) {
+        await showAlert("账号或密码不对", errText);
+        if (await promptCredentials()) {
+            return await doLoginSilent();
+        }
+    } else {
+        await sendNotification("校园网自动登录未成功", errText);
+    }
+    return errText;
 }
 
 async function runScriptableMain() {
-    var interactive = (typeof config !== "undefined" && config.runsInApp);
-    if (interactive && Keychain.contains(KEY_USER) && Keychain.contains(KEY_PASS)) {
+    var param = (typeof args !== "undefined" && args.shortcutParameter) ? String(args.shortcutParameter).trim() : "";
+    var wantSettings = OPEN_SETTINGS_ONCE || param === "设置" || param.toLowerCase() === "settings";
+
+    var resultText = "";
+    if (wantSettings && canShowUi()) {
         var sheet = new Alert();
-        sheet.title = "iNENU 校园网自动登录";
-        sheet.message = "当前已保存账号：" + Keychain.get(KEY_USER);
-        sheet.addAction("立即登录校园网");
+        sheet.title = "iNENU 校园网设置";
+        sheet.message = Keychain.contains(KEY_USER) ? ("当前已保存账号：" + Keychain.get(KEY_USER)) : "当前尚未保存账号";
         sheet.addAction("修改账号和密码");
         sheet.addDestructiveAction("清空已保存密码");
         sheet.addCancelAction("取消");
         var choice = await sheet.presentSheet();
         if (choice === 0) {
-            await doLogin(true);
+            if (await promptCredentials()) {
+                resultText = await doLoginSilent();
+            }
         } else if (choice === 1) {
-            var saved = await promptCredentials();
-            if (saved) await doLogin(true);
-        } else if (choice === 2) {
             Keychain.remove(KEY_USER);
             Keychain.remove(KEY_PASS);
             Keychain.remove(KEY_GATEWAY);
             await showAlert("已清空", "已从本机钥匙串删除保存的账号和密码。");
+            resultText = "已清空密码";
         }
     } else {
-        await doLogin(interactive);
+        // 默认行为：绝不弹任何选择框，直接静默检测并登录！
+        resultText = await doLoginSilent();
     }
-    if (typeof Script !== "undefined") Script.complete();
+
+    if (typeof Script !== "undefined") {
+        if (typeof Script.setShortcutOutput === "function") {
+            Script.setShortcutOutput(resultText);
+        }
+        Script.complete();
+    }
 }
 
 // Entry point: Scriptable on iOS vs cscript self-test on Windows
