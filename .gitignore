@@ -1,0 +1,16 @@
+# Windows & macOS
+Thumbs.db
+Desktop.ini
+.DS_Store
+._*
+
+# Local runtime config & logs (never commit user credentials or logs)
+config.json
+*.log
+运行记录*.txt
+
+# Build intermediates
+windows/dist/
+windows/assets/
+macos/dist/
+iphone/dist/
